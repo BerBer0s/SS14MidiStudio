@@ -2,11 +2,11 @@
 
 use egui::{Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use ss14midi_core::analysis::Metrics;
-use ss14midi_core::{Limits, Preset, Status};
+use ss14midi_core::{Limits, Status};
 
 use super::{SideTab, StudioApp, reveal};
 use crate::editor::NoteId;
-use crate::i18n::{self, Lang, count, set_lang, tr};
+use crate::i18n::{Lang, count, set_lang, tr};
 use crate::library::{Entry, EntryState};
 use crate::theme::{self, bold, mono, ui_font};
 use crate::views::channels::{self, ChannelAction, ChannelFlags};
@@ -15,7 +15,7 @@ use crate::views::report::{self, ReportAction};
 use crate::views::roll::Tool;
 use crate::widgets::{self, Icon};
 
-const BAR_BG: Color32 = Color32::from_rgb(0x0F, 0x11, 0x13);
+const BAR_BG: Color32 = Color32::from_rgb(0x29, 0x2a, 0x38);
 
 impl StudioApp {
     pub(super) fn layout(&mut self, ui: &mut Ui) {
@@ -27,12 +27,14 @@ impl StudioApp {
             .exact_size(48.0)
             .frame(egui::Frame::NONE.fill(BAR_BG).inner_margin(egui::Margin::symmetric(12, 0)).stroke(Stroke::new(1.0, theme::LINE)))
             .show(ui, |ui| self.transport(ui));
-        egui::Panel::left("files")
-            .resizable(true)
-            .default_size(290.0)
-            .size_range(220.0..=480.0)
-            .frame(egui::Frame::NONE.fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)))
-            .show(ui, |ui| self.files_panel(ui));
+        if !self.editing || !self.hide_library || self.selected.is_none() {
+            egui::Panel::left("files")
+                .resizable(true)
+                .default_size(256.0)
+                .size_range(238.0..=350.0)
+                .frame(egui::Frame::NONE.fill(theme::PANEL).stroke(Stroke::new(1.0, theme::LINE)))
+                .show(ui, |ui| self.files_panel(ui));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::BG).inner_margin(egui::Margin { left: 14, right: 12, top: 10, bottom: 8 }))
             .show(ui, |ui| self.inspector(ui));
@@ -42,15 +44,6 @@ impl StudioApp {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         ui.horizontal_centered(|ui| {
-            let (logo, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(logo, CornerRadius::same(4), theme::ACCENT);
-            for (i, w) in [12.0, 8.0, 14.0].into_iter().enumerate() {
-                let y = logo.top() + 6.0 + i as f32 * 4.0;
-                p.rect_filled(Rect::from_min_size(Pos2::new(logo.left() + 4.0, y), Vec2::new(w, 2.0)), 0.0, theme::INK);
-            }
-            ui.label(RichText::new("SS14 MIDI Studio").font(bold(16.0)).color(theme::TEXT));
-            ui.add_space(16.0);
             if widgets::button(ui, tr("Открыть файлы…", "Open files…")).on_hover_text("Ctrl+O").clicked() {
                 self.pick_files();
             }
@@ -64,10 +57,10 @@ impl StudioApp {
                     set_lang(next);
                 }
                 if widgets::button_ex(ui, tr("Справка", "Help"), true, self.show_help).on_hover_text("F1").clicked() {
-                    self.show_help = !self.show_help;
+                    self.show_settings = false; self.show_help = !self.show_help;
                 }
                 if widgets::button_ex(ui, tr("Настройки", "Settings"), true, self.show_settings).clicked() {
-                    self.show_settings = !self.show_settings;
+                    self.show_help = false; self.show_settings = !self.show_settings;
                 }
             });
         });
@@ -104,12 +97,9 @@ impl StudioApp {
         });
         ui.add_space(6.0);
         if self.entries.is_empty() {
-            ui.horizontal_wrapped(|ui| {
+            ui.horizontal(|ui| {
                 ui.add_space(12.0);
-                ui.label(
-                    RichText::new(tr("Пока пусто. Перетащите MIDI-файлы в окно.", "Nothing here yet. Drop MIDI files onto the window."))
-                        .color(theme::TEXT_FAINT),
-                );
+                ui.label(RichText::new(tr("Нет открытых файлов", "No files open")).color(theme::TEXT_DIM));
             });
             return;
         }
@@ -149,20 +139,17 @@ impl StudioApp {
         let ready = self.entries.iter().filter(|e| e.is_ready()).count();
         let busy = self.entries.iter().filter(|e| e.busy).count();
         ui.label(RichText::new(tr("Все файлы сразу", "All files at once")).font(bold(14.0)).color(theme::TEXT));
-        ui.label(
-            RichText::new(format!("{} «{}»", tr("Режим", "Mode"), i18n::preset_label(self.prefs.settings.preset))).font(ui_font(13.0)).color(theme::TEXT_DIM),
-        );
         ui.add_space(4.0);
         let label = if busy > 0 {
             format!("{} {busy}…", tr("Обработка", "Processing"))
         } else {
-            format!("{} ({ready})", tr("Обработать и сохранить все", "Process and save all"))
+            format!("{} ({ready})", tr("Обработать все", "Process and save all"))
         };
         ui.scope(|ui| {
             ui.set_width(ui.available_width());
             if widgets::primary_button(ui, &label, ready > 0 && busy == 0)
                 .on_hover_text(tr(
-                    "Каждый открытый файл обрабатывается выбранным режимом и сохраняется",
+                    "Каждый открытый файл обрабатывается с выбранными параметрами и сохраняется",
                     "Every open file is processed with the selected mode and saved",
                 ))
                 .clicked()
@@ -207,14 +194,41 @@ impl StudioApp {
             }
             EntryState::Ready => {}
         }
+        ui.horizontal_wrapped(|ui| {
+            widgets::segmented(ui, &mut self.editing, &[
+                (false, tr("Обзор и обработка", "Overview and processing"), ""),
+                (true, tr("Редактор", "Editor"), ""),
+            ]);
+            if self.editing && widgets::button_ex(ui, tr("Файлы", "Files"),true,!self.hide_library).clicked() {
+                self.hide_library = !self.hide_library;
+            }
+            if self.editing && widgets::button(ui, tr("Сохранить", "Save")).clicked() {
+                self.save(id, None);
+            }
+        });
+        ui.separator();
         self.file_header(ui, id);
-        ui.add_space(8.0);
-        self.summary(ui, id);
-        ui.add_space(8.0);
-        self.actions(ui, id);
-        ui.add_space(10.0);
-        self.overview(ui, id);
-        ui.add_space(8.0);
+        ui.add_space(6.0);
+        if !self.editing {
+            egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui, |ui| {
+                self.summary(ui, id);
+                ui.add_space(8.0);
+                self.overview(ui, id);
+                ui.add_space(8.0);
+                self.tempo_panel(ui, id);
+                self.actions(ui, id);
+                ui.separator();
+                if let Some(e) = self.entry(id) {
+                    let channels = e.working.channels.iter().filter(|c| !c.notes.is_empty()).count();
+                    let before = e.original.as_ref().map_or(channels, |s| s.channels.iter().filter(|c| !c.notes.is_empty()).count());
+                    ui.label(format!("{}  {before} → {channels}", tr("Каналы", "Channels")));
+                    if let Some(path) = &e.saved_to {
+                        ui.label(format!("{}  {}", tr("Сохранено", "Saved"), path.display()));
+                    }
+                }
+            });
+            return;
+        }
         self.roll_toolbar(ui, id);
         ui.add_space(4.0);
 
@@ -227,36 +241,21 @@ impl StudioApp {
     }
 
     fn empty_state(&mut self, ui: &mut Ui) {
-        let avail = ui.available_rect_before_wrap();
-        let rect = Rect::from_center_size(avail.center(), Vec2::new(avail.width().min(560.0), 300.0));
-        let p = ui.painter();
-        p.rect(rect, CornerRadius::same(8), theme::PANEL, Stroke::new(1.0, theme::LINE_STRONG), StrokeKind::Inside);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(28.0)).layout(Layout::top_down(Align::Center)));
-        let ui = &mut child;
-        ui.label(RichText::new(tr("Перетащите сюда MIDI-файлы или папку", "Drop MIDI files or a folder here")).font(bold(19.0)).color(theme::TEXT));
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let w = 290.0;
-            ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-            if widgets::primary_button(ui, tr("Выбрать файлы", "Choose files"), true).clicked() {
-                self.pick_files();
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.4).max(0.0));
+            let (r,_) = ui.allocate_exact_size(Vec2::new(192.0,52.0), Sense::hover());
+            let p = ui.painter();
+            for i in 0..14 {
+                let x = r.left() + i as f32 * 14.0;
+                p.rect_filled(Rect::from_min_size(Pos2::new(x,r.top()),Vec2::new(12.0,50.0)), 1.0,theme::TEXT_DIM);
             }
-            if widgets::button(ui, tr("Выбрать папку", "Choose folder")).clicked() {
-                self.pick_folder();
+            for i in [1,2,4,5,6,8,9,11,12,13] {
+                p.rect_filled(Rect::from_min_size(Pos2::new(r.left()+i as f32*14.0-6.0,r.top()),Vec2::new(10.0,32.0)), 0.0,theme::BG);
             }
+            ui.add_space(12.0);
+            ui.label(RichText::new(tr("Перетащите MIDI-файлы или папку", "Drop MIDI files or a folder")).font(bold(17.0)));
+            ui.label(RichText::new(tr("Открыть файлы    Ctrl+O", "Open files    Ctrl+O")).color(theme::TEXT_DIM));
         });
-        ui.add_space(22.0);
-        let steps = [
-            tr("Программа проверит, уложится ли каждый файл в лимиты инструментов SS14.", "The app checks whether each file fits SS14 instrument limits."),
-            tr("Выберите режим обработки и нажмите «Обработать».", "Choose a processing mode and press “Process”."),
-            tr("Послушайте результат, при желании поправьте ноты и сохраните.", "Listen to the result, tweak notes if you like, and save."),
-        ];
-        for (i, s) in steps.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("{}.", i + 1)).font(bold(14.0)).color(theme::ACCENT));
-                ui.label(RichText::new(*s).color(theme::TEXT_DIM));
-            });
-        }
     }
 
     fn file_header(&mut self, ui: &mut Ui, id: u64) {
@@ -264,7 +263,7 @@ impl StudioApp {
         let (name, path, dirty) = (e.name(), e.path.display().to_string(), e.dirty);
         let (can_undo, can_redo) = (e.history.can_undo(), e.history.can_redo());
         ui.horizontal(|ui| {
-            ui.label(RichText::new(name).font(bold(19.0)).color(theme::TEXT)).on_hover_text(&path);
+            ui.add_sized([(ui.available_width()-250.0).max(90.0),28.0], egui::Label::new(RichText::new(name).font(bold(16.0)).color(theme::TEXT)).truncate()).on_hover_text(&path);
             if dirty {
                 ui.label(RichText::new(tr("не сохранён", "unsaved")).font(ui_font(13.0)).color(theme::ACCENT));
             }
@@ -316,14 +315,14 @@ impl StudioApp {
         let card = egui::Frame::NONE
             .fill(theme::PANEL)
             .stroke(Stroke::new(1.0, theme::LINE))
-            .corner_radius(CornerRadius::same(6))
+            .corner_radius(CornerRadius::ZERO)
             .inner_margin(egui::Margin { left: 14, right: 12, top: 10, bottom: 10 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     let gauges_w = 3.0 * 132.0 + 2.0 * 8.0;
                     ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - gauges_w - 12.0).max(200.0));
+                        ui.set_width((ui.available_width() - gauges_w - 12.0).max(100.0));
                         ui.label(RichText::new(title).font(bold(16.0)).color(theme::status_color(status)));
                         ui.add(egui::Label::new(RichText::new(detail).color(theme::TEXT_DIM)).wrap());
                         if damaged {
@@ -373,49 +372,53 @@ impl StudioApp {
             .response
             .rect;
         let strip = Rect::from_min_size(card.min, Vec2::new(4.0, card.height()));
-        ui.painter().rect_filled(strip, CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 }, theme::status_color(status));
+        ui.painter().rect_filled(strip, CornerRadius::ZERO, theme::status_color(status));
         if open_report {
-            self.side_tab = SideTab::Report;
+            self.editing = true; self.side_tab = SideTab::Report;
         }
     }
 
-    /// Режим обработки и главные кнопки.
     fn actions(&mut self, ui: &mut Ui, id: u64) {
         let Some(e) = self.entry(id) else { return };
         let busy = e.busy;
-        let processed = e.report.is_some();
         let target = self.save_target(e).display().to_string();
-        let mut process = false;
-        let mut save = false;
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(tr("Обработка", "Processing")).font(bold(14.0)).color(theme::TEXT));
-            let options: Vec<(Preset, &str, &str)> = Preset::ALL.iter().map(|&p| (p, i18n::preset_label(p), "")).collect();
-            widgets::segmented(ui, &mut self.prefs.settings.preset, &options);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let save_label = tr("Сохранить", "Save");
-                let process_label = if busy { tr("Обработка…", "Processing…") } else { tr("Обработать", "Process") };
-                // Главная кнопка — следующий шаг: сначала обработать, потом сохранить.
-                let save_resp = if processed { widgets::primary_button(ui, save_label, !busy) } else { widgets::button_ex(ui, save_label, !busy, false) };
-                if save_resp.on_hover_text(format!("Ctrl+S → {target}")).clicked() {
-                    save = true;
-                }
-                let process_resp =
-                    if processed { widgets::button_ex(ui, process_label, !busy, false) } else { widgets::primary_button(ui, process_label, !busy) };
-                if process_resp
-                    .on_hover_text(format!("Ctrl+Enter · {}", tr("применить режим к файлу; можно отменить", "apply the mode to the file; can be undone")))
-                    .clicked()
-                {
-                    process = true;
-                }
-                ui.add(egui::Label::new(RichText::new(i18n::preset_hint(self.prefs.settings.preset)).font(ui_font(12.5)).color(theme::TEXT_DIM)).wrap());
+        let steps = self.prefs.settings.steps.get_or_insert_default();
+        egui::Frame::NONE.fill(theme::PANEL).stroke(Stroke::new(1.0,theme::LINE))
+            .inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr("Параметры обработки", "Processing options")).font(bold(15.0)));
+            ui.separator();
+            ui.columns(2, |cols| {
+                let left = &mut cols[0];
+                left.checkbox(&mut steps.overlaps, tr("Устранить наложения нот", "Resolve overlapping notes"))
+                    .on_hover_text(tr("Объединяет совпадающие нажатия и укорачивает предыдущую ноту той же клавиши.", "Merges simultaneous attacks and shortens the preceding note on the same key."));
+                left.checkbox(&mut steps.trim, tr("Убрать тишину в начале", "Trim leading silence"));
+                left.checkbox(&mut steps.merge, tr("Объединить одинаковые каналы", "Merge matching channels"))
+                    .on_hover_text(tr("Только одинаковые инструменты и контроллеры без конфликтов нот. Ударные отдельно.", "Matching programs and controls without note collisions. Excludes drums."));
+                left.checkbox(&mut steps.volume, tr("Выровнять громкость нот", "Normalize velocities"));
+                let right = &mut cols[1];
+                right.checkbox(&mut steps.cleanup, tr("Проредить контроллеры", "Thin controller data"))
+                    .on_hover_text(tr("Удаляет SysEx, повторы и часть управляющих событий.", "Removes SysEx, repeats and some controller data."));
+                right.checkbox(&mut steps.releases, tr("Сдвигать отпускание клавиш", "Shift note releases"));
+                right.checkbox(&mut steps.limit, tr("Удалять ноты при перегрузке", "Drop notes on overload"));
             });
+            ui.separator();
+            ui.label(RichText::new(if steps.overlaps || steps.limit || steps.releases {
+                tr("Могут измениться длительность или количество нот.", "Note lengths or counts may change.")
+            } else {
+                tr("Перекрытия сохраняются. Ноты без отпускания ограничены четвертью.", "Overlaps are preserved. Missing releases are capped at one quarter note.")
+            }).color(if steps.overlaps || steps.limit || steps.releases {theme::WARN} else {theme::TEXT_DIM}));
         });
-        if process {
-            self.process(id, false);
-        }
-        if save {
-            self.save(id, None);
-        }
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            if widgets::primary_button(ui, tr("Обработать и сохранить", "Process and save"), !busy)
+                .on_hover_text(format!("Ctrl+Enter → {target}")).clicked() { self.process(id); }
+            if widgets::button_ex(ui, tr("Отчёт", "Report"), true, false).clicked() {
+                self.editing = true;
+                self.side_tab = SideTab::Report;
+            }
+            if widgets::button_ex(ui, tr("Сохранить", "Save"), !busy, false).on_hover_text("Ctrl+S").clicked() { self.save(id,None); }
+        });
     }
 
     fn overview(&mut self, ui: &mut Ui, id: u64) {
@@ -439,15 +442,16 @@ impl StudioApp {
             view,
             playhead_s: (playing || self.cursor_us > 0).then_some(pos_s),
         };
-        match overview::show(ui, &input, 80.0) {
-            Some(OverviewAction::Navigate(s)) => self.roll.center_on(map.us_to_tick(s * 1e6) as f64),
+        match overview::show(ui, &input, if self.editing { 70.0 } else { 124.0 }) {
+            Some(OverviewAction::Navigate(s)) if self.editing => self.roll.center_on(map.us_to_tick(s * 1e6) as f64),
+            Some(OverviewAction::Navigate(s)) => self.seek((s * 1e6) as u64),
             Some(OverviewAction::Seek(s)) => self.seek((s * 1e6) as u64),
             None => {}
         }
     }
 
     fn roll_toolbar(&mut self, ui: &mut Ui, id: u64) {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             widgets::segmented(
                 ui,
@@ -655,14 +659,14 @@ impl StudioApp {
                 let rect = Align2::RIGHT_BOTTOM.anchor_size(pos, galley.size() + Vec2::new(28.0, 16.0));
                 painter.rect(
                     rect,
-                    CornerRadius::same(6),
+                    CornerRadius::ZERO,
                     theme::RAISED.gamma_multiply(alpha),
                     Stroke::new(1.0, theme::LINE_STRONG.gamma_multiply(alpha)),
                     StrokeKind::Inside,
                 );
                 painter.rect_filled(
                     Rect::from_min_size(rect.min, Vec2::new(4.0, rect.height())),
-                    CornerRadius { nw: 6, sw: 6, ne: 0, se: 0 },
+                    CornerRadius::ZERO,
                     t.color.gamma_multiply(alpha),
                 );
                 painter.galley_with_override_text_color(rect.min + Vec2::new(16.0, 8.0), galley, theme::TEXT.gamma_multiply(alpha));
@@ -768,11 +772,11 @@ fn verdict(status: Status, m: &Metrics, limits: &Limits, overloads: usize) -> (S
             tr("Не пройдёт в SS14", "Too dense for SS14").to_string(),
             match crate::i18n::lang() {
                 Lang::Ru => format!(
-                    "Перегруженных мест: {overloads}. Пик — {sec} событий в секунду (лимит {}) и {frame} за кадр (лимит {}). В игре инструмент начнёт отставать, а потом остановится. Обработайте файл в режиме «Безопасный».",
+                    "Перегруженных мест: {overloads}. Пик — {sec} событий в секунду (лимит {}) и {frame} за кадр (лимит {}). В игре инструмент начнёт отставать, а потом остановится. Проверьте параметры обработки.",
                     limits.max_per_second, limits.frame_limit
                 ),
                 Lang::En => format!(
-                    "Overloaded spots: {overloads}. Peak is {sec} events per second (limit {}) and {frame} per frame (limit {}). In game the instrument will lag and then stop. Process the file in “Safe” mode.",
+                    "Overloaded spots: {overloads}. Peak is {sec} events per second (limit {}) and {frame} per frame (limit {}). In game the instrument will lag and then stop. Review processing options.",
                     limits.max_per_second, limits.frame_limit
                 ),
             },

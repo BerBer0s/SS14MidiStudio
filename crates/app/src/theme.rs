@@ -10,24 +10,23 @@ const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-pub const BG: Color32 = hex(0x131518);
-pub const PANEL: Color32 = hex(0x1A1D21);
-pub const RAISED: Color32 = hex(0x23272C);
-pub const HOVER: Color32 = hex(0x2C3137);
-pub const LINE: Color32 = hex(0x2C3036);
-pub const LINE_STRONG: Color32 = hex(0x3D434A);
-pub const TEXT: Color32 = hex(0xE6E6E3);
-pub const TEXT_DIM: Color32 = hex(0x9AA0A7);
-pub const TEXT_FAINT: Color32 = hex(0x676D75);
-pub const ACCENT: Color32 = hex(0xFFD21F);
-pub const ACCENT_HOVER: Color32 = hex(0xFFE066);
-/// Текст на жёлтом и на цветных плашках.
+pub const BG: Color32 = hex(0x191A22);
+pub const PANEL: Color32 = hex(0x282934);
+pub const RAISED: Color32 = hex(0x4F5376);
+pub const HOVER: Color32 = hex(0x62678E);
+pub const LINE: Color32 = hex(0x414352);
+pub const LINE_STRONG: Color32 = hex(0x858AA8);
+pub const TEXT: Color32 = hex(0xF1F2F6);
+pub const TEXT_DIM: Color32 = hex(0xC4C6D3);
+pub const TEXT_FAINT: Color32 = hex(0x9A9DAF);
+pub const ACCENT: Color32 = hex(0xB6C6FF);
+/// Текст на светлом и на цветных плашках.
 pub const INK: Color32 = hex(0x111111);
 pub const OK: Color32 = hex(0x5DD47B);
 pub const WARN: Color32 = hex(0xFFA23A);
 pub const OVER: Color32 = hex(0xFF5A4E);
 
-pub const RADIUS: u8 = 4;
+pub const RADIUS: u8 = 1;
 
 /// Цвета каналов: различимы на тёмном фоне и не спорят с жёлтым и красным.
 const CHANNEL_COLORS: [Color32; 16] = [
@@ -77,6 +76,11 @@ pub fn bold(size: f32) -> FontId {
 }
 
 fn system_font(name: &str) -> Option<Vec<u8>> {
+    match name {
+        "segoeui.ttf" => return Some(include_bytes!("../fonts/NotoSans-Regular.ttf").to_vec()),
+        "seguisb.ttf" => return Some(include_bytes!("../fonts/NotoSans-Bold.ttf").to_vec()),
+        _ => {}
+    }
     let root = std::env::var_os("WINDIR").map(std::path::PathBuf::from).unwrap_or_else(|| "C:\\Windows".into());
     std::fs::read(root.join("Fonts").join(name)).ok()
 }
@@ -131,11 +135,11 @@ pub fn install(ctx: &egui::Context) {
         v.panel_fill = BG;
         v.window_fill = PANEL;
         v.window_stroke = Stroke::new(1.0, LINE_STRONG);
-        v.window_corner_radius = CornerRadius::same(6);
+        v.window_corner_radius = CornerRadius::same(1);
         v.menu_corner_radius = r;
         v.window_shadow = Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(110) };
         v.popup_shadow = Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(90) };
-        v.extreme_bg_color = hex(0x0F1113);
+        v.extreme_bg_color = hex(0x14151D);
         v.faint_bg_color = RAISED;
         v.code_bg_color = RAISED;
         v.hyperlink_color = ACCENT;

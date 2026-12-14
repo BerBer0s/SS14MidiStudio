@@ -3,15 +3,16 @@
 
 mod dialogs;
 mod panels;
+mod tempo;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
 use egui::{Color32, Key, KeyboardShortcut, Modifiers, Ui};
 use serde::{Deserialize, Serialize};
-use ss14midi_core::batch::{collect_inputs, is_midi, is_our_output};
+use ss14midi_core::batch::{collect_inputs, is_midi};
 use ss14midi_core::{Settings, Song};
 
 use crate::editor::{self, Selection};
@@ -83,7 +84,8 @@ pub struct StudioApp {
     show_help: bool,
     toast: Option<Toast>,
     analyzing: HashMap<u64, u64>,
-    save_after: HashSet<u64>,
+    editing: bool,
+    hide_library: bool,
     /// События для проигрывателя по ключу (файл, версия, исходник ли).
     events_cache: Option<(EventsKey, Arc<Vec<PlayEvent>>)>,
     title: String,
@@ -96,7 +98,8 @@ const PREFS_KEY: &str = "ss14-midi-studio-prefs";
 impl StudioApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> StudioApp {
         theme::install(&cc.egui_ctx);
-        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
+        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
+        prefs.settings.steps.get_or_insert_default();
         set_lang(prefs.lang);
         let (tx, rx) = mpsc::channel();
         let ctx = cc.egui_ctx.clone();
@@ -126,7 +129,8 @@ impl StudioApp {
             show_help: false,
             toast: None,
             analyzing: HashMap::new(),
-            save_after: HashSet::new(),
+            editing: false,
+            hide_library: true,
             events_cache: None,
             title: String::new(),
         };
@@ -159,6 +163,7 @@ impl StudioApp {
             return;
         }
         self.selected = Some(id);
+        self.ab_original = false;
         self.roll.needs_fit = true;
         self.roll.selection.clear();
         self.roll.hidden = 0;
@@ -265,10 +270,30 @@ impl StudioApp {
     }
 
     fn save_target(&self, e: &Entry) -> PathBuf {
-        if is_our_output(&e.path) {
-            return e.path.clone();
+        let dir = self.prefs.out_dir.as_deref();
+        let key = |p: &Path| p.to_string_lossy().to_lowercase();
+        let mut reserved: std::collections::HashSet<_> = self.entries.iter()
+            .map(|entry| key(&entry.path)).collect();
+        for entry in &self.entries {
+            if entry.id != e.id {
+                if let Some(path) = &entry.saved_to { reserved.insert(key(path)); }
+            }
         }
-        output_path(e, self.prefs.out_dir.as_deref())
+        // Assign duplicate basenames in library order even when jobs finish out of order.
+        for entry in &self.entries {
+            let base = output_path(entry, dir);
+            if entry.id != e.id && entry.saved_to.as_ref().is_some_and(|p| p.parent() == base.parent()) {
+                continue;
+            }
+            let mut candidate = base.clone();
+            let mut suffix = 2;
+            while !reserved.insert(key(&candidate)) {
+                candidate.set_file_name(format!("{}_{suffix}.mid", base.file_stem().unwrap_or_default().to_string_lossy()));
+                suffix += 1;
+            }
+            if entry.id == e.id { return candidate; }
+        }
+        output_path(e, dir)
     }
 
     // ── Фоновые задачи ──────────────────────────────────────────────────────
@@ -281,9 +306,9 @@ impl StudioApp {
                     let Some(e) = self.entry_mut(id) else { continue };
                     match result {
                         Ok(loaded) => {
-                            let (loaded, analysis) = *loaded;
+                            let (loaded, analysis, events) = *loaded;
                             e.original = Some(Arc::new(loaded.song.clone()));
-                            e.source = Some(Source { analysis, issues: loaded.build, problems: loaded.song.source.problems.clone() });
+                            e.source = Some(Source { events: Arc::new(events), analysis, issues: loaded.build, problems: loaded.song.source.problems.clone() });
                             e.working = loaded.song;
                             e.state = EntryState::Ready;
                             if selected {
@@ -305,7 +330,7 @@ impl StudioApp {
                     }
                 }
                 Msg::Processed { id, revision, song, report } => {
-                    let save = self.save_after.remove(&id);
+
                     let Some(e) = self.entry_mut(id) else { continue };
                     e.busy = false;
                     if e.revision != revision {
@@ -324,19 +349,22 @@ impl StudioApp {
                     });
                     e.analyzed_revision = e.revision;
                     e.report = Some(*report);
-                    if save {
-                        let e = self.entry(id).unwrap();
-                        self.jobs.save(id, e.working.clone(), self.save_target(e));
-                    }
+                    self.save(id, None);
                     if self.selected == Some(id) {
                         self.roll.selection.clear();
+                        self.mute = 0;
+                        self.solo = 0;
+                        self.roll.hidden = 0;
+                        self.roll.active_channel = first_used_channel(&self.entry(id).unwrap().working);
+                        if self.player.is_playing() && !self.ab_original { self.start_playback(self.position_us()); }
                     }
                 }
-                Msg::Saved { id, path, result } => {
+                Msg::Saved { revision, id, path, result } => {
                     let Some(e) = self.entry_mut(id) else { continue };
+                    e.busy = false;
                     match result {
                         Ok(()) => {
-                            e.dirty = false;
+                            e.dirty = revision != e.revision;
                             e.saved_to = Some(path.clone());
                             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                             self.toast(ctx, format!("{} {name}", tr("Сохранено:", "Saved:")), theme::OK);
@@ -360,7 +388,7 @@ impl StudioApp {
         }
     }
 
-    fn process(&mut self, id: u64, save: bool) {
+    fn process(&mut self, id: u64) {
         let settings = self.prefs.settings.clone();
         let Some(e) = self.entry_mut(id) else { return };
         if !e.is_ready() || e.busy {
@@ -368,23 +396,24 @@ impl StudioApp {
         }
         e.busy = true;
         let (rev, song) = (e.revision, e.working.clone());
-        if save {
-            self.save_after.insert(id);
-        }
+
         self.jobs.process(id, rev, song, settings);
     }
 
     fn process_all(&mut self) {
         let ids: Vec<u64> = self.entries.iter().filter(|e| e.is_ready() && !e.busy).map(|e| e.id).collect();
         for id in ids {
-            self.process(id, true);
+            self.process(id);
         }
     }
 
     fn save(&mut self, id: u64, path: Option<PathBuf>) {
         let Some(e) = self.entry(id).filter(|e| e.is_ready()) else { return };
         let target = path.unwrap_or_else(|| self.save_target(e));
-        self.jobs.save(id, e.working.clone(), target);
+        if e.busy { return; }
+        let (rev, song) = (e.revision, e.working.clone());
+        self.entry_mut(id).unwrap().busy = true;
+        self.jobs.save(id, rev, song, target);
     }
 
     fn save_as(&mut self, id: u64) {
@@ -472,8 +501,11 @@ impl StudioApp {
         let label = if redo { e.history.redo(&mut e.working) } else { e.history.undo(&mut e.working) };
         if label.is_some() {
             e.touch();
+            e.report = None;
+            e.ghosts.clear();
             let working = &e.working;
             self.roll.selection.retain(|x| editor::find(working, *x).is_some());
+            if self.player.is_playing() { self.start_playback(self.position_us()); }
         }
     }
 
@@ -519,7 +551,9 @@ impl StudioApp {
         let events = match &self.events_cache {
             Some((k, ev)) if *k == key => ev.clone(),
             _ => {
-                let ev = Arc::new(build_events(&song));
+                let ev = if self.ab_original {
+                    self.entry(id).unwrap().source.as_ref().unwrap().events.clone()
+                } else { Arc::new(build_events(&song)) };
                 self.events_cache = Some((key, ev.clone()));
                 ev
             }
@@ -550,13 +584,16 @@ impl StudioApp {
     }
 
     fn duration_s(&self) -> f64 {
-        self.selected_entry().and_then(|e| e.analysis.as_ref()).map(|a| a.metrics.duration_s).unwrap_or(0.0)
+        self.selected_entry().and_then(|e| {
+            let src = e.source.as_ref().map(|s| &s.analysis);
+            if self.ab_original { src } else { e.analysis.as_ref().or(src) }
+        }).map_or(0.0, |a| a.metrics.duration_s)
     }
 
     // ── Клавиатура ──────────────────────────────────────────────────────────
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() {
+        if ctx.memory(|m| m.focused()).is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some()) {
             return;
         }
         let cmd = Modifiers::COMMAND;
@@ -583,8 +620,18 @@ impl StudioApp {
         if pressed(cmd, Key::Enter)
             && let Some(id) = self.selected
         {
-            self.process(id, false);
+            self.process(id);
         }
+        if pressed(Modifiers::NONE, Key::Space) {
+            self.toggle_play();
+        }
+        if pressed(Modifiers::NONE, Key::Home) {
+            self.seek(0);
+        }
+        if pressed(Modifiers::NONE, Key::F1) {
+            self.show_settings = false; self.show_help = !self.show_help;
+        }
+        if !self.editing { return; }
         if pressed(cmd, Key::A)
             && let Some(e) = self.selected_entry()
         {
@@ -640,12 +687,6 @@ impl StudioApp {
             let g = grid as u64;
             self.edit(tr("Квантование", "Quantize"), |s, sel| *sel = editor::quantize(s, sel, g));
         }
-        if pressed(Modifiers::NONE, Key::Space) {
-            self.toggle_play();
-        }
-        if pressed(Modifiers::NONE, Key::Home) {
-            self.seek(0);
-        }
         if pressed(Modifiers::NONE, Key::V) {
             self.roll.tool = Tool::Select;
         }
@@ -661,9 +702,7 @@ impl StudioApp {
         if pressed(Modifiers::NONE, Key::Minus) {
             self.roll.zoom_x(0.8, self.roll.view_width / 2.0);
         }
-        if pressed(Modifiers::NONE, Key::F1) {
-            self.show_help = !self.show_help;
-        }
+
     }
 
     fn handle_drop(&mut self, ctx: &egui::Context) {

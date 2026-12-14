@@ -8,7 +8,7 @@ use ss14midi_core::analysis::{problem_ranges, status_of, timeline, Metrics, Time
 use ss14midi_core::batch::{output_name, write_atomic};
 use ss14midi_core::build::BuildStats;
 use ss14midi_core::passes::limiter::RemovedNote;
-use ss14midi_core::pipeline::{load, process_loaded, render, Loaded};
+use ss14midi_core::pipeline::{process_loaded, render, Loaded};
 use ss14midi_core::read::read_midi;
 use ss14midi_core::report::FileReport;
 use ss14midi_core::{Limits, Settings, Song, Status};
@@ -37,6 +37,7 @@ impl Analysis {
 /// Исходный файл как есть.
 #[derive(Clone, Debug)]
 pub struct Source {
+    pub events: Arc<Vec<crate::player::PlayEvent>>,
     pub analysis: Analysis,
     pub issues: BuildStats,
     pub problems: Vec<String>,
@@ -139,10 +140,10 @@ impl Entry {
 }
 
 pub enum Msg {
-    Loaded { id: u64, result: Result<Box<(Loaded, Analysis)>, String> },
+    Loaded { id: u64, result: Result<Box<(Loaded, Analysis, Vec<crate::player::PlayEvent>)>, String> },
     Analyzed { id: u64, revision: u64, analysis: Analysis },
     Processed { id: u64, revision: u64, song: Song, report: Box<FileReport> },
-    Saved { id: u64, path: PathBuf, result: Result<(), String> },
+    Saved { revision: u64, id: u64, path: PathBuf, result: Result<(), String> },
 }
 
 pub fn output_path(entry: &Entry, out_dir: Option<&Path>) -> PathBuf {
@@ -174,8 +175,11 @@ impl Jobs {
         rayon::spawn(move || {
             let result = std::fs::read(&path)
                 .map_err(|e| e.to_string())
-                .and_then(|bytes| load(&bytes, &limits).map_err(|e| e.to_string()))
-                .map(|loaded| {
+                .and_then(|bytes| read_midi(&bytes).map_err(|e| e.to_string()))
+                .map(|raw| {
+                    let before = ss14midi_core::analysis::measure(&raw, &limits);
+                    let (song, build) = ss14midi_core::build::build_for_editor(&raw);
+                    let loaded = Loaded { song, build, before };
                     let status = status_of(&loaded.before.metrics, &limits);
                     let a = Analysis {
                         status,
@@ -183,7 +187,8 @@ impl Jobs {
                         timeline: timeline(&loaded.before.times_us, TIMELINE_BUCKET_US),
                         metrics: loaded.before.metrics.clone(),
                     };
-                    Box::new((loaded, a))
+                    let events = crate::player::source_events(raw, &loaded.song);
+                    Box::new((loaded, a, events))
                 });
             let _ = tx.send(Msg::Loaded { id, result });
             ctx.request_repaint();
@@ -208,7 +213,7 @@ impl Jobs {
         });
     }
 
-    pub fn save(&self, id: u64, song: Song, path: PathBuf) {
+    pub fn save(&self, id: u64, revision: u64, song: Song, path: PathBuf) {
         let jobs = Jobs { tx: self.tx.clone(), ctx: self.ctx.clone() };
         rayon::spawn(move || {
             let bytes = ss14midi_core::export::export_smf(&song);
@@ -216,7 +221,7 @@ impl Jobs {
                 Ok(_) => write_atomic(&path, &bytes).map_err(|e| e.to_string()),
                 Err(e) => Err(e.to_string()),
             };
-            jobs.send(Msg::Saved { id, path, result });
+            jobs.send(Msg::Saved { revision, id, path, result });
         });
     }
 }

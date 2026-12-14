@@ -43,6 +43,13 @@ pub struct CleanupStats {
 }
 
 pub fn cleanup(song: &mut Song, s: &CleanupSettings, limits: &Limits) -> CleanupStats {
+    let mut stats = clean_controls(song, s);
+    let map = song.tempo_map();
+    stats.offs_shifted = shift_releases(song, limits, &map);
+    stats
+}
+
+pub(crate) fn clean_controls(song: &mut Song, s: &CleanupSettings) -> CleanupStats {
     let mut stats = CleanupStats::default();
     stats.unused_removed += song.sysex.len() as u32;
     song.sysex.clear();
@@ -59,7 +66,7 @@ pub fn cleanup(song: &mut Song, s: &CleanupSettings, limits: &Limits) -> Cleanup
     let map = song.tempo_map();
     stats.thinned += thin_curves(song, s, &map);
     stats.redundant_removed += remove_redundant(song);
-    stats.offs_shifted += shift_releases(song, limits, &map);
+
     stats
 }
 
@@ -126,7 +133,7 @@ enum EvKind {
 
 /// Перенос концов нот на кадр раньше там, где кадр перегружен. Звучит неотличимо,
 /// а событий в перегруженном кадре становится меньше.
-fn shift_releases(song: &mut Song, limits: &Limits, map: &TempoMap) -> u32 {
+pub(crate) fn shift_releases(song: &mut Song, limits: &Limits, map: &TempoMap) -> u32 {
     let frame = limits.frame_us();
     let limit = limits.frame_limit as usize;
     // Ноты списком (канал, индекс), события по времени в порядке экспорта.

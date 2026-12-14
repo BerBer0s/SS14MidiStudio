@@ -19,6 +19,10 @@ pub struct TrimStats {
 pub const PREROLL_CHUNK: usize = 40;
 
 pub fn trim_and_prepare(song: &mut Song, limits: &Limits) -> TrimStats {
+    prepare(song, limits, true)
+}
+
+pub(crate) fn prepare(song: &mut Song, limits: &Limits, init_volume: bool) -> TrimStats {
     let mut stats = TrimStats::default();
     let Some(t0) = song.channels.iter().flat_map(|c| c.notes.iter().map(|n| n.start)).min() else {
         return stats;
@@ -38,7 +42,7 @@ pub fn trim_and_prepare(song: &mut Song, limits: &Limits) -> TrimStats {
             }
         }
         // 2. Громкость каналов с нотами — на максимум, если файл не задал её сам.
-        if !channel.notes.is_empty() {
+        if init_volume && !channel.notes.is_empty() {
             for cc in [7u8, 11] {
                 if let std::collections::btree_map::Entry::Vacant(e) = state.entry(ControlKind::Cc(cc)) {
                     e.insert(127);

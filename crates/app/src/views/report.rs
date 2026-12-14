@@ -7,7 +7,7 @@ use egui::{RichText, Ui};
 use ss14midi_core::gm::note_name;
 use ss14midi_core::passes::limiter::Tier;
 
-use crate::i18n::{self, count, tr};
+use crate::i18n::{count, tr};
 use crate::library::Entry;
 use crate::theme::{self, bold, mono};
 use crate::views::overview::fmt_time_ms;
@@ -84,15 +84,17 @@ pub fn show(ui: &mut Ui, entry: &Entry) -> Vec<ReportAction> {
                 heading(ui, tr("Обработка", "Processing"));
                 text(
                     ui,
-                    tr("Файл ещё не обработан. Выберите режим и нажмите «Обработать».", "Not processed yet. Choose a mode and press “Process”."),
+                    tr("Файл ещё не обработан. Откройте «Обзор и обработка».", "Not processed yet. Open Overview and processing."),
                     theme::TEXT_DIM,
                 );
             }
             Some(r) => {
-                heading(ui, format!("{} · {}", tr("Обработка", "Processing"), i18n::preset_label(r.preset)).as_str());
+                heading(ui, tr("Обработка", "Processing"));
                 line(ui, tr("Пик в секунду", "Peak per second"), format!("{} → {}", r.before.peak_per_second.value, r.after.peak_per_second.value));
                 line(ui, tr("Пик за кадр", "Peak per frame"), format!("{} → {}", r.before.peak_per_frame.value, r.after.peak_per_frame.value));
                 line(ui, tr("Событий", "Events"), format!("{} → {}", r.before.events_total, r.after.events_total));
+                line(ui, tr("Нажатий", "Note attacks"), format!("{} → {}", r.before.note_on, r.after.note_on));
+                line(ui, tr("Каналов", "Channels"), format!("{} → {}", r.before.channels_used, r.after.channels_used));
                 let c = &r.changes;
                 if c.trim.trimmed_s > 0.01 {
                     line(ui, tr("Убрано тишины в начале", "Leading silence removed"), format!("{:.2} {}", c.trim.trimmed_s, tr("с", "s")));

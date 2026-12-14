@@ -63,7 +63,7 @@ fn main() {
         res.set_icon(out.to_str().unwrap());
         res.set("ProductName", "SS14 MIDI Studio");
         res.set("FileDescription", "SS14 MIDI Studio — MIDI optimizer and editor for Space Station 14");
-        res.set("LegalCopyright", "Berber0s");
+        res.set("LegalCopyright", "Berber0s | CD icon adapted from SS14 by SlamBamActionman, CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0/");
         if let Err(e) = res.compile() {
             println!("cargo:warning=иконка exe не встроена: {e}");
         }

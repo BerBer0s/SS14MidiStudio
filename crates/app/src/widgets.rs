@@ -95,9 +95,21 @@ pub fn paint_icon(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
     }
 }
 
+fn button_frame(p: &Painter, rect: Rect, fill: Color32, stroke: Color32, down: bool) {
+    p.rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    let r = rect.shrink(1.5);
+    let light = Color32::from_white_alpha(42);
+    let dark = Color32::from_black_alpha(85);
+    let (top, bottom) = if down { (dark, light) } else { (light, dark) };
+    p.line_segment([r.left_top(), r.right_top()], Stroke::new(1.0, top));
+    p.line_segment([r.left_bottom(), r.right_bottom()], Stroke::new(1.0, bottom));
+}
+
 fn frame_colors(resp: &Response, enabled: bool, selected: bool) -> (Color32, Color32, Color32) {
     if !enabled {
         (theme::PANEL, theme::LINE, theme::TEXT_FAINT)
+    } else if resp.is_pointer_button_down_on() {
+        (theme::PANEL, theme::ACCENT, theme::TEXT)
     } else if selected {
         (theme::HOVER, theme::ACCENT, theme::TEXT)
     } else if resp.hovered() {
@@ -116,7 +128,7 @@ pub fn icon_toggle(ui: &mut Ui, icon: Icon, hint: &str, enabled: bool, selected:
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), if enabled { Sense::click() } else { Sense::hover() });
     let (fill, stroke, color) = frame_colors(&resp, enabled, selected);
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    button_frame(p, rect, fill, stroke, resp.is_pointer_button_down_on());
     paint_icon(p, rect.shrink(7.0), icon, color);
     resp.on_hover_text(hint)
 }
@@ -132,26 +144,22 @@ pub fn button_ex(ui: &mut Ui, text: &str, enabled: bool, selected: bool) -> Resp
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     let (fill, stroke, color) = frame_colors(&resp, enabled, selected);
     let p = ui.painter();
-    p.rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    button_frame(p, rect, fill, stroke, resp.is_pointer_button_down_on());
     p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, color);
     resp
 }
 
-/// Главная кнопка экрана: жёлтая.
+/// Подтверждение операции.
 pub fn primary_button(ui: &mut Ui, text: &str, enabled: bool) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), bold(14.0), theme::INK);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), bold(14.0), theme::TEXT);
     let size = Vec2::new(galley.size().x + 28.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
-    let fill = if !enabled {
-        theme::RAISED
-    } else if resp.hovered() {
-        theme::ACCENT_HOVER
-    } else {
-        theme::ACCENT
-    };
+    let fill = if !enabled { theme::LINE } else if resp.is_pointer_button_down_on() {
+        Color32::from_rgb(39,92,51)
+    } else if resp.hovered() { Color32::from_rgb(72,150,86) } else { Color32::from_rgb(60,133,74) };
     let p = ui.painter();
-    p.rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
-    p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if enabled { theme::INK } else { theme::TEXT_FAINT });
+    button_frame(p, rect, fill, theme::LINE, resp.is_pointer_button_down_on());
+    p.galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, if enabled { theme::TEXT } else { theme::TEXT_FAINT });
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 

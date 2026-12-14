@@ -53,28 +53,3 @@ pub fn status_label(s: ss14midi_core::Status) -> &'static str {
         ss14midi_core::Status::Over => tr("Не пройдёт", "Too dense"),
     }
 }
-
-pub fn preset_label(p: ss14midi_core::Preset) -> &'static str {
-    match p {
-        ss14midi_core::Preset::Safe => tr("Безопасный", "Safe"),
-        ss14midi_core::Preset::Quality => tr("Без потерь", "Lossless"),
-        ss14midi_core::Preset::Repair => tr("Только починка", "Repair only"),
-    }
-}
-
-pub fn preset_hint(p: ss14midi_core::Preset) -> &'static str {
-    match p {
-        ss14midi_core::Preset::Safe => tr(
-            "Файл гарантированно уложится в лимиты SS14. В перегруженных местах убираются самые незаметные ноты, мелодия и бас не трогаются.",
-            "The file is guaranteed to fit SS14 limits. The least noticeable notes are removed where it is overloaded; melody and bass are kept.",
-        ),
-        ss14midi_core::Preset::Quality => tr(
-            "Починка, выравнивание громкости и сжатие без потерь. Ноты не удаляются, поэтому очень плотный файл может остаться перегруженным.",
-            "Repair, volume levelling and lossless compaction. No notes are removed, so a very dense file may stay overloaded.",
-        ),
-        ss14midi_core::Preset::Repair => tr(
-            "Только исправление ошибок файла: пустые note_off, наложения, зависшие ноты, тишина в начале. Громкость и плотность не меняются.",
-            "Fix file errors only: stray note-offs, overlaps, hanging notes, leading silence. Volume and density stay as they are.",
-        ),
-    }
-}

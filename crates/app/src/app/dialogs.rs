@@ -25,7 +25,9 @@ impl StudioApp {
         egui::Window::new(RichText::new(tr("Настройки", "Settings")).font(bold(16.0)))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .vscroll(true)
+            .max_height((ctx.content_rect().height()-110.0).max(180.0))
             .default_width(440.0)
             .anchor(Align2::RIGHT_TOP, Vec2::new(-12.0, 56.0))
             .show(ctx, |ui| {
@@ -36,8 +38,8 @@ impl StudioApp {
                 ui.horizontal(|ui| {
                     ui.label(tr("MIDI-выход", "MIDI output"));
                     let resp = egui::ComboBox::from_id_salt("midi-port")
-                        .width(260.0)
-                        .selected_text(if port.is_empty() { tr("не выбран", "none").to_string() } else { port.clone() })
+                        .width(230.0)
+                        .selected_text(if port.is_empty() { tr("не выбран", "none").to_string() } else if let Some(path) = port.strip_prefix("SF2: ") { std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy().to_string() } else { port.clone() })
                         .show_ui(ui, |ui| {
                             for p in &ports {
                                 if ui.selectable_label(*p == port, p).clicked() {
@@ -53,7 +55,13 @@ impl StudioApp {
                 if let Some(err) = err {
                     ui.label(RichText::new(err).small().color(theme::WARN));
                 }
-                note(ui, tr("На Windows — Microsoft GS Wavetable Synth: тот же набор звуков, что у инструментов SS14.", "On Windows use Microsoft GS Wavetable Synth: the same sound set SS14 instruments use."));
+                if widgets::button(ui, tr("Загрузить SoundFont…", "Load SoundFont…")).clicked()
+                    && let Some(path) = rfd::FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file() {
+                    let name = format!("SF2: {}", path.display());
+                    self.player.set_port(name.clone());
+                    self.prefs.midi_port = Some(name);
+                }
+                note(ui, tr("GeneralUser GS из SS14 встроен в студию. Можно выбрать другой банк SF2.", "SS14 GeneralUser GS is built in. You can also load another SF2 bank."));
 
                 section(ui, tr("Сохранение", "Saving"));
                 ui.horizontal_wrapped(|ui| {
@@ -116,6 +124,7 @@ impl StudioApp {
                 ui.add_space(8.0);
                 if widgets::button(ui, tr("Сбросить по умолчанию", "Reset to defaults")).clicked() {
                     self.prefs.settings = Settings::new(self.prefs.settings.preset);
+                    self.prefs.settings.steps = Some(Default::default());
                 }
             });
         self.show_settings = open;
@@ -126,7 +135,9 @@ impl StudioApp {
         egui::Window::new(RichText::new(tr("Справка", "Help")).font(bold(16.0)))
             .open(&mut open)
             .collapsible(false)
-            .resizable(false)
+            .resizable(true)
+            .vscroll(true)
+            .max_height((ctx.content_rect().height()-110.0).max(180.0))
             .default_width(520.0)
             .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
@@ -137,16 +148,16 @@ impl StudioApp {
                         "1. Drop MIDI files or a folder onto the window. Each file gets a verdict: whether it fits SS14 limits.",
                     ),
                     tr(
-                        "2. Выберите режим обработки и нажмите «Обработать». Обработку можно отменить, как любую правку.",
-                        "2. Pick a processing mode and press “Process”. Processing can be undone like any edit.",
+                        "2. Отметьте нужные операции. «Обработать и сохранить» запишет копию. Ctrl+Z отменяет правку в студии, Ctrl+S обновляет файл.",
+                        "2. Select operations and press “Process and save”. Ctrl+Z undoes in memory. Ctrl+S updates the file.",
                     ),
                     tr(
                         "3. Послушайте результат, сравните с исходником, при желании поправьте ноты в пианоролле.",
                         "3. Listen to the result, compare it with the source, tweak notes in the piano roll if you like.",
                     ),
                     tr(
-                        "4. Нажмите «Сохранить». Для многих файлов есть «Обработать и сохранить все» слева.",
-                        "4. Press “Save”. For many files use “Process and save all” on the left.",
+                        "4. После ручных правок нажмите Ctrl+S. Для всей библиотеки используйте «Обработать все».",
+                        "4. Press Ctrl+S after manual edits. Use “Process all” for the whole library.",
                     ),
                 ] {
                     ui.add(egui::Label::new(line).wrap());

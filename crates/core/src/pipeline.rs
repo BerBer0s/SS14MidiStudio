@@ -41,6 +41,8 @@ impl Preset {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub steps: Option<Steps>,
     pub preset: Preset,
     pub limits: Limits,
     pub velocity: VelocitySettings,
@@ -51,10 +53,24 @@ pub struct Settings {
     pub heavy_share: f64,
 }
 
+/// GUI overrides. CLI presets retain their existing defaults.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Steps {
+    pub overlaps: bool,
+    pub trim: bool,
+    pub volume: bool,
+    pub cleanup: bool,
+    pub releases: bool,
+    pub limit: bool,
+    pub merge: bool,
+}
+
 impl Settings {
     pub fn new(preset: Preset) -> Settings {
         Settings {
             preset,
+            steps: None,
             limits: Limits::default(),
             velocity: VelocitySettings::default(),
             cleanup: CleanupSettings::default(),
@@ -64,14 +80,17 @@ impl Settings {
     }
 
     pub fn velocity_enabled(&self) -> bool {
+        if let Some(s) = &self.steps { return s.volume; }
         self.preset != Preset::Repair
     }
 
     pub fn cleanup_enabled(&self) -> bool {
+        if let Some(s) = &self.steps { return s.cleanup; }
         self.preset != Preset::Repair
     }
 
     pub fn limiter_enabled(&self) -> bool {
+        if let Some(s) = &self.steps { return s.limit; }
         self.preset == Preset::Safe
     }
 }
@@ -107,12 +126,24 @@ pub struct OptimizeStats {
 
 /// Шаги 2–5 над уже собранной песней.
 pub fn optimize(song: &mut Song, settings: &Settings) -> OptimizeStats {
-    let mut stats = OptimizeStats { trim: trim_and_prepare(song, &settings.limits), ..Default::default() };
+    let mut stats = OptimizeStats::default();
+    if let Some(steps) = &settings.steps {
+        if steps.overlaps { crate::build::normalize_song(song); }
+        if steps.merge { merge_channels(song); }
+        if steps.trim { stats.trim = crate::passes::trim::prepare(song, &settings.limits, false); }
+    } else {
+        stats.trim = trim_and_prepare(song, &settings.limits);
+    }
     if settings.velocity_enabled() {
         stats.velocity = Some(apply_velocity(song, &settings.velocity));
     }
     if settings.cleanup_enabled() {
-        stats.cleanup = Some(cleanup(song, &settings.cleanup, &settings.limits));
+        stats.cleanup = Some(if settings.steps.is_some() { crate::passes::cleanup::clean_controls(song, &settings.cleanup) } else { cleanup(song, &settings.cleanup, &settings.limits) });
+    }
+    if settings.steps.as_ref().is_some_and(|s| s.releases) {
+        let map = song.tempo_map();
+        stats.cleanup.get_or_insert_default().offs_shifted =
+            crate::passes::cleanup::shift_releases(song, &settings.limits, &map);
     }
     if settings.limiter_enabled() {
         stats.limiter = Some(limit_density(song, &settings.limits, &settings.limiter));
@@ -144,7 +175,15 @@ pub struct Processed {
 }
 
 pub fn process_bytes(input: &[u8], settings: &Settings) -> Result<Processed, ReadError> {
-    Ok(process_loaded(load(input, &settings.limits)?, settings))
+    let loaded = if settings.steps.is_some() {
+        let raw = read_midi(input)?;
+        let before = measure(&raw, &settings.limits);
+        let (song, build) = crate::build::build_for_editor(&raw);
+        Loaded { song, build, before }
+    } else {
+        load(input, &settings.limits)?
+    };
+    Ok(process_loaded(loaded, settings))
 }
 
 /// Обработка уже загруженной (возможно, отредактированной) песни.
@@ -288,5 +327,41 @@ mod tests {
         assert!(a.issues.orphan_offs >= 800);
         assert!(!a.overloaded_ranges.is_empty());
         assert!(!a.timeline.is_empty());
+    }
+}
+
+/// Identical automation only. Never collapse percussion, conflicting keys or SysEx setups.
+fn merge_channels(song: &mut Song) {
+    use crate::model::{Channel, ControlKind};
+    fn compatible(a: &Channel, b: &Channel) -> bool {
+        if a.notes.is_empty() || b.notes.is_empty() { return false; }
+        let meaningful = |c: &&crate::model::Control| !(c.tick == 0 && c.kind == ControlKind::Program && c.value == 0);
+        if a.controls.iter().chain(&b.controls).any(|c| matches!(c.kind, ControlKind::Program) && c.tick != 0)
+            || [a,b].iter().any(|c| c.controls.iter().filter(|x| x.kind == ControlKind::Program).count() > 1)
+            || !a.controls.iter().filter(meaningful).eq(b.controls.iter().filter(meaningful)) { return false; }
+        let mut ends = [0; 128];
+        let mut i = a.notes.iter().peekable();
+        let mut j = b.notes.iter().peekable();
+        while i.peek().is_some() || j.peek().is_some() {
+            let n = if j.peek().is_none() || i.peek().is_some_and(|n| n.start <= j.peek().unwrap().start) {
+                i.next().unwrap()
+            } else { j.next().unwrap() };
+            if n.start < ends[n.key as usize] { return false; }
+            ends[n.key as usize] = n.end;
+        }
+        true
+    }
+    if !song.sysex.is_empty() { return; }
+    for i in 0..song.channels.len() {
+        for j in i+1..song.channels.len() {
+            if i == 9 || j == 9 { continue; }
+            let (left,right) = song.channels.split_at_mut(j);
+            let (a,b) = (&mut left[i], &mut right[0]);
+            if compatible(a,b) {
+                a.notes.append(&mut b.notes);
+                a.notes.sort_by_key(|n| (n.start,n.key));
+                *b = Channel::default();
+            }
+        }
     }
 }

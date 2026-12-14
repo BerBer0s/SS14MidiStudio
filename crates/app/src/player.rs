@@ -1,7 +1,7 @@
-//! Проигрыватель: отдельный поток, вывод в системный MIDI-синтезатор (на Windows —
-//! Microsoft GS Wavetable Synth, тот же набор gm.dls, что использует SS14).
-//! Режим «как слышат другие» повторяет пакетную отправку клиента SS14: не больше 60 событий
-//! за кадр и 1000 в секунду; всё сверх — откладывается.
+//! MIDI output and optional software SoundFont synthesis.
+
+mod soundfont;
+use soundfont::{BANK, Synth};
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,14 +43,7 @@ pub fn build_events(song: &Song) -> Vec<PlayEvent> {
             ev.push((n.start, 2, PlayEvent { us: map.tick_to_us(n.start), data: [0x90 | chb, n.key, n.velocity.max(1)], len: 3 }));
         }
         for x in &c.controls {
-            let v = x.value;
-            let (data, len) = match x.kind {
-                ControlKind::Program => ([0xC0 | chb, v.min(127) as u8, 0], 2),
-                ControlKind::Cc(n) => ([0xB0 | chb, n, v.min(127) as u8], 3),
-                ControlKind::PitchBend => ([0xE0 | chb, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8], 3),
-                ControlKind::ChannelPressure => ([0xD0 | chb, v.min(127) as u8, 0], 2),
-                ControlKind::PolyPressure(k) => ([0xA0 | chb, k, v.min(127) as u8], 3),
-            };
+            let (data, len) = control(chb, x.kind, x.value);
             ev.push((x.tick, 1, PlayEvent { us: map.tick_to_us(x.tick), data, len }));
         }
     }
@@ -124,28 +117,66 @@ impl Player {
 
 struct Output {
     conn: Option<MidiOutputConnection>,
+    synth: Option<Synth>,
 }
 
 impl Output {
     fn send(&mut self, bytes: &[u8]) {
+        if let Some(synth) = &self.synth {
+            synth.send(bytes);
+        }
         if let Some(c) = &mut self.conn {
             let _ = c.send(bytes);
         }
     }
 
+    fn open(name: Option<&str>, shared: &Arc<Shared>) -> Self {
+        let mut output = Self { conn: None, synth: None };
+        let requested = name.unwrap_or(BANK);
+        *shared.ports.lock().unwrap() = list_ports();
+        if requested == BANK || requested.starts_with("SF2: ") {
+            match Synth::new(requested, shared.clone()) {
+                Ok(synth) => {
+                    output.synth = Some(synth);
+                    *shared.port.lock().unwrap() = requested.to_owned();
+                    *shared.error.lock().unwrap() = None;
+                    return output;
+                }
+                Err(err) => {
+                    output.conn = connect(None, shared);
+                    *shared.error.lock().unwrap() = Some(format!("SoundFont: {err}"));
+                    return output;
+                }
+            }
+        }
+        output.conn = connect(name, shared);
+        output
+    }
+
     fn silence(&mut self) {
+        if let Some(synth) = &self.synth {
+            synth.reset();
+            return;
+        }
         for ch in 0..16u8 {
             self.send(&[0xB0 | ch, 64, 0]);
             self.send(&[0xB0 | ch, 123, 0]);
             self.send(&[0xB0 | ch, 120, 0]);
+            self.send(&[0xB0 | ch, 121, 0]);
+            self.send(&[0xB0 | ch, 0, 0]);
+            self.send(&[0xB0 | ch, 32, 0]);
+            self.send(&[0xC0 | ch, 0]);
             self.send(&[0xE0 | ch, 0, 64]);
         }
     }
 }
 
 fn list_ports() -> Vec<String> {
-    let Ok(out) = MidiOutput::new("SS14 MIDI Studio") else { return Vec::new() };
-    out.ports().iter().filter_map(|p| out.port_name(p).ok()).collect()
+    let mut ports = vec![BANK.to_owned()];
+    if let Ok(out) = MidiOutput::new("SS14 MIDI Studio") {
+        ports.extend(out.ports().iter().filter_map(|p| out.port_name(p).ok()));
+    }
+    ports
 }
 
 fn connect(name: Option<&str>, shared: &Shared) -> Option<MidiOutputConnection> {
@@ -158,7 +189,7 @@ fn connect(name: Option<&str>, shared: &Shared) -> Option<MidiOutputConnection> 
     };
     let ports = out.ports();
     let names: Vec<String> = ports.iter().map(|p| out.port_name(p).unwrap_or_default()).collect();
-    *shared.ports.lock().unwrap() = names.clone();
+
     let pick = name
         .and_then(|n| names.iter().position(|x| x == n))
         .or_else(|| names.iter().position(|x| x.contains("GS Wavetable")))
@@ -177,7 +208,7 @@ fn connect(name: Option<&str>, shared: &Shared) -> Option<MidiOutputConnection> 
 }
 
 fn run(rx: Receiver<Cmd>, shared: Arc<Shared>, preferred: Option<String>, repaint: impl Fn()) {
-    let mut out = Output { conn: connect(preferred.as_deref(), &shared) };
+    let mut out = Output::open(preferred.as_deref(), &shared);
     let limits = Limits::default();
     let frame = Duration::from_micros(limits.frame_us());
     let mut events: Arc<Vec<PlayEvent>> = Arc::new(Vec::new());
@@ -224,7 +255,20 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Shared>, preferred: Option<String>, repain
                 idx = events.partition_point(|e| e.us < from_us);
                 // Восстановить инструменты и контроллеры на момент старта.
                 let mut state: Vec<[u8; 3]> = Vec::new();
+                // Reconstruct keys that are still down, including repeated attacks.
+                let mut held = std::collections::BTreeMap::<(usize,u8),VecDeque<u8>>::new();
                 for e in &events[..idx] {
+                    let key = (e.channel(),e.data[1]);
+                    match e.data[0] & 0xF0 {
+                        0x90 if e.data[2] != 0 => held.entry(key).or_default().push_back(e.data[2]),
+                        0x80 | 0x90 => {
+                            if let Some(q) = held.get_mut(&key) { q.pop_front(); }
+                        }
+                        0xB0 if matches!(e.data[1],120 | 123) => {
+                            held.retain(|(ch,_),_| *ch != e.channel());
+                        }
+                        _ => {}
+                    }
                     if e.is_control() {
                         state.retain(|s| !(s[0] == e.data[0] && (e.data[0] & 0xF0 != 0xB0 || s[1] == e.data[1])));
                         state.push(e.data);
@@ -233,6 +277,13 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Shared>, preferred: Option<String>, repain
                 for s in &state {
                     let len = if matches!(s[0] & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
                     out.send(&s[..len]);
+                }
+                for ((ch,key),velocities) in held {
+                    if mute & (1 << ch) == 0 {
+                        for velocity in velocities {
+                            out.send(&[0x90 | ch as u8,key,velocity]);
+                        }
+                    }
                 }
                 start = Instant::now();
                 start_us = from_us;
@@ -255,21 +306,28 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Shared>, preferred: Option<String>, repain
             Some(Cmd::Mute(m)) => {
                 let newly = m & !mute;
                 mute = m;
+                backlog.retain(|e| !e.is_note_on() || mute & (1 << e.channel()) == 0);
                 for ch in 0..16u8 {
                     if newly & (1 << ch) != 0 {
-                        out.send(&[0xB0 | ch, 123, 0]);
+                        out.send(&[0xB0 | ch, 120, 0]);
                     }
                 }
             }
             Some(Cmd::Simulate(on)) => {
+                for e in backlog.drain(..) { out.send(&e.data[..e.len as usize]); }
                 simulate = on;
                 backlog.clear();
                 shared.lag_us.store(0, Ordering::Relaxed);
             }
             Some(Cmd::Port(name)) => {
                 out.silence();
-                out.conn = None;
-                out.conn = connect(Some(&name), &shared);
+                playing = false;
+                backlog.clear();
+                shared.playing.store(false, Ordering::Relaxed);
+                drop(out);
+                shared.port.lock().unwrap().clear();
+                out = Output::open(Some(&name), &shared);
+                repaint();
             }
             Some(Cmd::RefreshPorts) => {
                 *shared.ports.lock().unwrap() = list_ports();
@@ -323,4 +381,34 @@ fn run(rx: Receiver<Cmd>, shared: Arc<Shared>, preferred: Option<String>, repain
             repaint();
         }
     }
+}
+
+fn control(chb: u8, kind: ControlKind, value: u16) -> ([u8; 3], u8) {
+            let v = value;
+            let (data, len) = match kind {
+                ControlKind::Program => ([0xC0 | chb, v.min(127) as u8, 0], 2),
+                ControlKind::Cc(n) => ([0xB0 | chb, n, v.min(127) as u8], 3),
+                ControlKind::PitchBend => ([0xE0 | chb, (v & 0x7F) as u8, ((v >> 7) & 0x7F) as u8], 3),
+                ControlKind::ChannelPressure => ([0xD0 | chb, v.min(127) as u8, 0], 2),
+                ControlKind::PolyPressure(k) => ([0xA0 | chb, k, v.min(127) as u8], 3),
+            };
+
+    (data, len)
+}
+
+pub fn source_events(raw: ss14midi_core::read::RawSong, song: &Song) -> Vec<PlayEvent> {
+    use ss14midi_core::read::RawKind;
+    let map = song.tempo_map();
+    let mut events = Vec::new();
+    for e in raw.tracks.into_iter().flat_map(|t| t.events) {
+        let (data,len) = match e.kind {
+            RawKind::NoteOn { ch,key,vel } => ([0x90 | ch,key,vel],3),
+            RawKind::NoteOff { ch,key } => ([0x80 | ch,key,0],3),
+            RawKind::Control { ch,kind,value } => control(ch,kind,value),
+            _ => continue,
+        };
+        events.push(PlayEvent {us: map.tick_to_us(e.tick),data,len});
+    }
+    events.sort_by_key(|e| e.us);
+    events
 }

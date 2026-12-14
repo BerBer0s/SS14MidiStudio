@@ -1,9 +1,9 @@
 //! Операции редактора над песней. Нота адресуется тройкой (канал, начало, клавиша):
-//! после нормализации на одной клавише канала не бывает двух нот с одним началом.
+//! Совпадающие атаки одной клавиши выделяются вместе.
 
 use std::collections::HashSet;
 
-use ss14midi_core::build::normalize_song;
+
 use ss14midi_core::model::{Control, ControlKind};
 use ss14midi_core::{Note, Song};
 
@@ -54,9 +54,9 @@ fn put_back(song: &mut Song, notes: Vec<(u8, Note)>) -> Selection {
         sel.insert(NoteId::of(ch as usize, &n));
         song.channels[ch as usize].notes.push(n);
     }
-    normalize_song(song);
-    // После нормализации часть нот могла склеиться — оставляем только существующие.
-    sel.retain(|id| find(song, *id).is_some());
+    for c in &mut song.channels {
+        c.notes.sort_by_key(|n| (n.start, n.key, n.end));
+    }
     sel
 }
 
@@ -92,7 +92,7 @@ pub fn delete_notes(song: &mut Song, sel: &Selection) -> usize {
 
 pub fn add_note(song: &mut Song, ch: u8, note: Note) -> NoteId {
     song.channels[ch as usize].notes.push(note);
-    normalize_song(song);
+    song.channels[ch as usize].notes.sort_by_key(|n| (n.start, n.key, n.end));
     NoteId::of(ch as usize, &note)
 }
 

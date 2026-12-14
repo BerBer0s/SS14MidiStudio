@@ -20,6 +20,15 @@ pub struct BuildStats {
 }
 
 pub fn build_song(raw: &RawSong) -> (Song, BuildStats) {
+    build(raw, true)
+}
+
+/// Preserve every attack until the user explicitly requests overlap repair.
+pub fn build_for_editor(raw: &RawSong) -> (Song, BuildStats) {
+    build(raw, false)
+}
+
+fn build(raw: &RawSong, repair: bool) -> (Song, BuildStats) {
     let mut stats = BuildStats::default();
     let mut song = Song::empty(raw.division);
     song.source = SourceInfo {
@@ -71,19 +80,25 @@ pub fn build_song(raw: &RawSong) -> (Song, BuildStats) {
         }
     }
 
-    // Зависшие ноты закрываются на конце песни.
+    // Зависшие ноты закрываются не позднее чем через четверть.
     let song_end = raw.end_tick();
     for (slot, queue) in open.iter_mut().enumerate() {
         let (ch, key) = (slot / 128, (slot % 128) as u8);
         for (start, velocity) in queue.drain(..) {
-            let end = if song_end > start { song_end } else { start + raw.division.quarter_ticks() };
+            let end = if song_end > start { song_end.min(start + raw.division.quarter_ticks().max(1)) } else { start + raw.division.quarter_ticks().max(1) };
             stats.hanging_closed += 1;
             push_note(&mut notes[ch], &mut stats, start, end, key, velocity);
         }
     }
 
     for (ch, list) in notes.into_iter().enumerate() {
-        song.channels[ch].notes = resolve_overlaps(list, &mut stats);
+        song.channels[ch].notes = if repair {
+            resolve_overlaps(list, &mut stats)
+        } else {
+            let mut list = list;
+            list.sort_by_key(|n| (n.start, n.key, n.end));
+            list
+        };
     }
 
     song.meta = collect_meta(raw);
@@ -150,11 +165,12 @@ fn resolve_overlaps(mut list: Vec<Note>, stats: &mut BuildStats) -> Vec<Note> {
 
 /// Темп, размер и тональность со всех дорожек. На одном тике одного типа побеждает дорожка
 /// с меньшим номером, внутри неё — последнее событие.
-fn collect_meta(raw: &RawSong) -> Vec<MetaEvent> {
+pub(crate) fn collect_meta(raw: &RawSong) -> Vec<MetaEvent> {
     let mut all = Vec::new();
     for (ti, track) in raw.tracks.iter().enumerate() {
         for (ei, e) in track.events.iter().enumerate() {
             if let RawKind::Meta(kind) = e.kind {
+                if matches!(kind, crate::model::MetaKind::Tempo(0)) { continue; }
                 all.push((e.tick, kind.type_order(), ti, ei, kind));
             }
         }
@@ -269,10 +285,10 @@ mod tests {
     }
 
     #[test]
-    fn hanging_notes_close_at_song_end() {
+    fn hanging_notes_do_not_ring_until_song_end() {
         let t = TrackBuilder::new().on(0, 0, 60, 100).note(10, 300, 1, 40, 50);
         let (song, stats) = build(SmfBuilder::new(96).track(t));
-        assert_eq!(song.channels[0].notes, vec![n(0, 300, 60, 100)]);
+        assert_eq!(song.channels[0].notes, vec![n(0, 96, 60, 100)]);
         assert_eq!(stats.hanging_closed, 1);
     }
 

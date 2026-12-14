@@ -43,11 +43,7 @@ pub struct Measured {
 pub const TIMELINE_BUCKET_US: u64 = 100_000;
 
 pub fn measure(raw: &RawSong, limits: &Limits) -> Measured {
-    let tempos = raw.tracks.iter().flat_map(|t| t.events.iter()).filter_map(|e| match e.kind {
-        RawKind::Meta(crate::model::MetaKind::Tempo(t)) => Some((e.tick, t)),
-        _ => None,
-    });
-    let map = TempoMap::new(raw.division, tempos);
+    let map = TempoMap::from_meta(raw.division, &crate::build::collect_meta(raw));
     let mut m = Metrics::default();
     let mut used = [false; CHANNELS];
     let mut times = Vec::new();

@@ -1,30 +1,37 @@
-// Пиксели иконки: мини-пианоролл на графите с полосой «опасность» снизу.
-// Подключается и в приложение (иконка окна), и в build.rs (иконка exe).
+// CD sprite by SlamBamActionman, SS14 Objects/Misc/cd.rsi/icon.png.
+// https://creativecommons.org/licenses/by-sa/3.0/ — trimmed transparent margins.
+// ARGB pixels shared by the Windows resource compiler and the window icon.
+const CD: [[u32; 13]; 13] = [
+    [0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xFF212121, 0xFF212121, 0xFF212121, 0xFF212121, 0xFF414141, 0x00000000, 0x00000000, 0x00000000, 0x00000000],
+    [0x00000000, 0x00000000, 0x00000000, 0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFCCD6E3, 0xFF414141, 0x00000000, 0x00000000, 0x00000000],
+    [0x00000000, 0x00000000, 0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFCCD6E3, 0xFFE7EEF6, 0xFF6D6D6D, 0x00000000, 0x00000000],
+    [0x00000000, 0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFE7EEF6, 0xFFE7EEF6, 0xFF414141, 0x00000000],
+    [0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF606060, 0xFFCCD6E3, 0xFFE7EEF6, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFCCD6E3, 0xFF414141],
+    [0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF606060, 0x8CFFFFFF, 0xFF606060, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121],
+    [0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF606060, 0x8CFFFFFF, 0x00000000, 0x8CFFFFFF, 0xFF606060, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121],
+    [0xFF212121, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFCCD6E3, 0xFFCCD6E3, 0xFF606060, 0x8CFFFFFF, 0xFF606060, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121],
+    [0xFF414141, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFE7EEF6, 0xFFCCD6E3, 0xFF606060, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121],
+    [0x00000000, 0xFF414141, 0xFFE7EEF6, 0xFFE7EEF6, 0xFFCCD6E3, 0xFFCCD6E3, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121, 0x00000000],
+    [0x00000000, 0x00000000, 0xFF6D6D6D, 0xFFE7EEF6, 0xFFCCD6E3, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121, 0x00000000, 0x00000000],
+    [0x00000000, 0x00000000, 0x00000000, 0xFF414141, 0xFFCCD6E3, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFFB0BAC7, 0xFF212121, 0x00000000, 0x00000000, 0x00000000],
+    [0x00000000, 0x00000000, 0x00000000, 0x00000000, 0xFF414141, 0xFF212121, 0xFF212121, 0xFF212121, 0xFF212121, 0x00000000, 0x00000000, 0x00000000, 0x00000000],
+];
 
 pub fn icon_rgba(size: u32) -> Vec<u8> {
-    let mut px = vec![0u8; (size * size * 4) as usize];
-    let s = size as f32;
-    let ink = [14u8, 15, 17, 255];
-    let yellow = [255u8, 210, 31, 255];
-    let paper = [232u8, 228, 218, 255];
-    let stripe = (size / 8).max(1);
-    for y in 0..size {
-        for x in 0..size {
-            let fy = y as f32 / s;
-            let c = if fy > 0.82 && ((x + y) / stripe).is_multiple_of(2) { yellow } else { ink };
-            let i = ((y * size + x) * 4) as usize;
-            px[i..i + 4].copy_from_slice(&c);
-        }
-    }
-    let notes: [(f32, f32, f32, [u8; 4]); 3] = [(0.12, 0.18, 0.55, paper), (0.30, 0.38, 0.80, yellow), (0.55, 0.58, 0.88, paper)];
-    for (y0, x0, x1, c) in notes {
-        let (ya, yb) = ((y0 * s) as u32, (((y0 + 0.13) * s) as u32).max((y0 * s) as u32 + 1));
-        for y in ya..yb.min(size) {
-            for x in (x0 * s) as u32..((x1 * s) as u32).min(size) {
-                let i = ((y * size + x) * 4) as usize;
-                px[i..i + 4].copy_from_slice(&c);
+    let size = size as usize;
+    let mut pixels = [0x19u8, 0x1a, 0x22, 255].repeat(size * size);
+    let margin = size / 8;
+    let span = size - 2 * margin;
+    for y in 0..span {
+        let row = &CD[(2 * y + 1) * CD.len() / (2 * span)];
+        for x in 0..span {
+            let [alpha, r, g, b] = row[(2 * x + 1) * row.len() / (2 * span)].to_be_bytes();
+            let offset = ((margin + y) * size + margin + x) * 4;
+            let a = u32::from(alpha);
+            for (dst, src) in pixels[offset..offset + 3].iter_mut().zip([r, g, b]) {
+                *dst = ((u32::from(src) * a + u32::from(*dst) * (255 - a) + 127) / 255) as u8;
             }
         }
     }
-    px
+    pixels
 }
